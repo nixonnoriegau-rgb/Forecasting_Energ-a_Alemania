@@ -37,6 +37,21 @@ def load(DATA_PATH):
     solar.loc[solar["night_missing_filled"], "generation_clean_mw"] = 0.0
     
     
+    # Imputación causal de rachas diurnas de dos o más horas.
+    missing = solar["daytime_missing"]
+    adjacent = solar.index.to_series().diff().eq(pd.Timedelta(hours=1))
+    consecutive = missing & ((missing.shift(1, fill_value=False) & adjacent) | (missing.shift(-1, fill_value=False) & adjacent.shift(-1, fill_value=False)))
+    solar["day_hours_imputed"] = False
+    for stamp in solar.index[consecutive]:
+        row = solar.loc[stamp]
+        eligible = (solar.index < stamp) & (~is_night) & (solar["local_month"] == row.local_month) & (solar["local_hour"] == row.local_hour)
+        historical = solar.loc[eligible, "DE_solar_generation_actual"].dropna()
+        if not historical.empty:
+            solar.loc[stamp, "generation_clean_mw"] = historical.median()
+            solar.loc[stamp, "day_hours_imputed"] = True
+    audit = solar.loc[missing, ["local_month", "local_hour", "generation_clean_mw", "day_hours_imputed"]].copy()
+    audit["consecutive"] = consecutive.loc[missing]
+    monthly_day_filled = solar["day_hours_imputed"].resample("MS").sum()
     # 3. Agregación mensual y control de cobertura diurna
     
     hourly_gen = solar["generation_clean_mw"]
@@ -59,6 +74,7 @@ def load(DATA_PATH):
         "energy_mwh": monthly_energy,
         "hours_observed": monthly_count_observed,
         "night_hours_imputed": monthly_night_filled,
+        "day_hours_imputed": monthly_day_filled,
         "day_hours_observed": day_observed,
         "day_hours_expected": day_expected,
         "capacity_mw": monthly_capacity,
@@ -72,4 +88,5 @@ def load(DATA_PATH):
     y = monthly["energy_mwh"].astype(float)
     
     assert y.index.equals(pd.date_range(y.index[0],y.index[-1],freq="MS"))
+    monthly.attrs["imputation_audit"] = audit
     return y, monthly
